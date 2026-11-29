@@ -167,8 +167,9 @@ struct Settings {
     max_depth: usize,
     interactive: bool,
     deadline: Instant,
-    /// What macOS draws over the window's title bar as windows of the app's own (`windows::drawn_over_title_bar`).
-    drawn: Vec<Rect>,
+    /// What macOS draws over the window's title bar as windows of the app's own (`windows::drawn_over_title_bar`), read
+    /// only when a menu button sits in the title-bar band: listing every window on screen is not free.
+    drawn: Box<dyn Fn() -> Vec<Rect>>,
 }
 
 /// One window's tree as the walk read it, before its refs are registered: `snapshot` names them for the process.
@@ -194,8 +195,9 @@ struct Walk<E> {
     chrome: Option<Vec<E>>,
     /// The band of the screen, top to bottom, the window's title-bar buttons sit in; `None` when it names none.
     title_bar: Option<(f64, f64)>,
-    /// What macOS draws over the title bar as windows of the app's own (see `Settings::drawn`).
-    drawn: Vec<Rect>,
+    /// What macOS draws over the title bar as windows of the app's own, once read (see `Settings::drawn`).
+    drawn: Option<Vec<Rect>>,
+    read_drawn: Box<dyn Fn() -> Vec<Rect>>,
     nodes: usize,
     complete: bool,
     /// Whether the deadline stopped the read.
@@ -482,6 +484,11 @@ fn push(actions: &mut Vec<&'static str>, action: &'static str) {
 }
 
 impl<E: Accessible> Walk<E> {
+    /// What macOS draws over the title bar, read the first time it is asked for in this snapshot.
+    fn drawn_rects(&mut self) -> Vec<Rect> {
+        self.drawn.get_or_insert_with(|| (self.read_drawn)()).clone()
+    }
+
     fn expired(&self) -> bool {
         Instant::now() >= self.deadline
     }
@@ -674,7 +681,7 @@ impl<E: Accessible> Walk<E> {
         let chrome = match &self.chrome {
             Some(chrome) => chrome.contains(element),
             None => roles::window_control_name(read.subrole.as_deref()).is_some(),
-        } || (level == 2 && system_title_bar_control(&read.ax_role, read.bounds, self.title_bar, &self.drawn));
+        } || (level == 2 && system_title_bar_control(&read.ax_role, read.bounds, self.title_bar, || self.drawn_rects()));
         if !root && chrome {
             return None;
         }
@@ -915,7 +922,8 @@ fn read_tree<E: Accessible>(window: &E, app: &E, settings: Settings) -> Outcome<
         focus_unknown,
         title_bar: chrome.as_deref().and_then(title_bar_band),
         chrome,
-        drawn: settings.drawn,
+        drawn: None,
+        read_drawn: settings.drawn,
         nodes: 0,
         complete: !focus_unknown && !focus_stalled,
         timed_out: false,
@@ -954,7 +962,7 @@ pub fn snapshot(request: Request) -> Outcome<RawSnapshot> {
         max_depth: request.max_depth,
         interactive: request.interactive,
         deadline: request.deadline,
-        drawn: windows::drawn_over_title_bar(request.pid, request.window),
+        drawn: Box::new(move || windows::drawn_over_title_bar(request.pid, request.window)),
     };
     let snapshot_id = settings.snapshot.clone();
     let read = read_tree(&window, &app, settings);
