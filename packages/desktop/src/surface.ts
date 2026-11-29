@@ -177,6 +177,15 @@ async function withinBudget<T>(what: string, operation: OperationContext, run: (
   }
 }
 
+/**
+ * For a window lookup whose failure only defers the video to the next read (a locked screen, a list the app did not
+ * answer): no window. A cancel or a budget that ran out is the operation's own end, and fails it.
+ */
+function unlessCutOff(cause: unknown): undefined {
+  if (cause instanceof EngineError && (cause.code === 'CANCELLED' || cause.code === 'OPERATION_TIMEOUT')) throw cause;
+  return undefined;
+}
+
 /** Constrains a caller-supplied artifact label to a safe filename. */
 function sanitizeFilename(name: string): string {
   return name.replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 64) || 'artifact';
@@ -1345,7 +1354,7 @@ export class DesktopSurface {
     const attempt = this.attempt;
     if (attempt === undefined) throw invalidState('startVideo outside an attempt');
     const operation = withDeadline(context);
-    const window = await this.ownWindow(operation).catch(() => undefined);
+    const window = await this.ownWindow(operation).catch(unlessCutOff);
     await this.video.begin(attempt.artifactsDir, window?.id, operation);
   }
 
@@ -1358,7 +1367,7 @@ export class DesktopSurface {
   /** Moves the video to the window a fresh launch shows. */
   private async followVideo(operation: OperationContext): Promise<void> {
     if (!this.video.recording) return;
-    const window = await this.ownWindow(operation).catch(() => undefined);
+    const window = await this.ownWindow(operation).catch(unlessCutOff);
     await this.video.follow(window?.id, operation);
   }
 
